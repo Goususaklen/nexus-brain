@@ -26,10 +26,6 @@ async def nexus_reply(req: ChatRequest):
         return PlainTextResponse("ERROR: AI_API_KEY is missing in Render", status_code=500)
 
     clean_name = req.player.lstrip(".")
-    prompt = (
-        f"You are NEXUS, a friendly Minecraft NPC. "
-        f"Reply directly in 1-2 short sentences to {clean_name}: {req.message}"
-    )
 
     try:
         async with httpx.AsyncClient(timeout=25.0) as client:
@@ -38,15 +34,24 @@ async def nexus_reply(req: ChatRequest):
                 headers={
                     "Authorization": f"Bearer {API_KEY}",
                     "Content-Type": "application/json",
+                    "X-Title": "NEXUS-MC",
                 },
                 json={
                     "model": MODEL,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "max_tokens": 250,
+                    "messages": [
+                        {
+                            "role": "system",
+                            "content": "You are NEXUS, a friendly Minecraft NPC. Reply directly in 1-2 short plain-text sentences. No markdown.",
+                        },
+                        {
+                            "role": "user",
+                            "content": f"{clean_name} says: {req.message}",
+                        },
+                    ],
+                    "max_tokens": 1000,
                 },
             )
         if r.status_code != 200:
-            print(f"OpenRouter {r.status_code}: {r.text}")
             return PlainTextResponse(
                 f"OpenRouter error {r.status_code}: {r.text[:250]}",
                 status_code=502,
@@ -57,13 +62,15 @@ async def nexus_reply(req: ChatRequest):
         if not choices:
             return PlainTextResponse(f"Empty choices: {str(data)[:250]}", status_code=502)
 
-        content = choices[0].get("message", {}).get("content")
+        msg = choices[0].get("message") or {}
+        content = (msg.get("content") or "").strip()
         if not content:
+            model_used = data.get("model", MODEL)
+            reason = choices[0].get("finish_reason")
             return PlainTextResponse(
-                f"Empty model reply: {str(choices[0])[:250]}",
+                f"Blank reply from {model_used} (finish_reason={reason})",
                 status_code=502,
             )
-        return content.strip()
+        return content
     except Exception as e:
-        print(f"NEXUS crash: {repr(e)}")
         return PlainTextResponse(f"Crash: {type(e).__name__}: {e}", status_code=500)
