@@ -1,6 +1,7 @@
 import hmac
 import logging
 import os
+import re
 import time
 from collections import defaultdict
 from contextlib import asynccontextmanager
@@ -28,6 +29,26 @@ def _verify_nexus_key(provided: str | None) -> None:
     token = (provided or "").strip()
     if not token or not hmac.compare_digest(token, expected):
         raise HTTPException(status_code=401, detail="Unauthorized")
+
+
+def _sanitize_error_field(value: object) -> str:
+    if value is None:
+        return "none"
+    cleaned = re.sub(r"[^A-Za-z0-9._-]", "", str(value).strip())[:48]
+    return cleaned or "unknown"
+
+
+def _extract_safe_upstream_error(resp: httpx.Response) -> tuple[str, str]:
+    try:
+        payload = resp.json()
+    except Exception:
+        return "unknown", "unknown"
+    if not isinstance(payload, dict):
+        return "unknown", "unknown"
+    err = payload.get("error")
+    if not isinstance(err, dict):
+        return "unknown", "unknown"
+    return _sanitize_error_field(err.get("type")), _sanitize_error_field(err.get("code"))
 
 
 def _check_rate_limit(client_ip: str) -> bool:
@@ -111,7 +132,13 @@ async def nexus_reply(req: ChatRequest, request: Request):
             },
         )
         if r.status_code != 200:
-            logger.error("OpenRouter error status=%s body=%s", r.status_code, r.text[:250])
+            err_type, err_code = _extract_safe_upstream_error(r)
+            logger.error(
+                "OpenRouter error status=%s error_type=%s error_code=%s",
+                r.status_code,
+                err_type,
+                err_code,
+            )
             return PlainTextResponse("Upstream AI error", status_code=502)
 
         data = r.json()

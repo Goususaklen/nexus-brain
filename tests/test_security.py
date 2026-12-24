@@ -58,7 +58,7 @@ def _install_stubs():
 
         class PlainTextResponse:
             def __init__(self, content="", status_code=200):
-                self.content = content
+                self.body = content.encode("utf-8") if isinstance(content, str) else content
                 self.status_code = status_code
 
         responses.PlainTextResponse = PlainTextResponse
@@ -78,7 +78,8 @@ def _install_stubs():
         sys.modules["httpx"] = httpx
 
 
-_install_stubs()
+if os.environ.get("CI_NO_STUBS") != "1":
+    _install_stubs()
 from fastapi import HTTPException
 from pydantic import ValidationError
 import main as nexus_main
@@ -167,7 +168,13 @@ class TestNexusBrainSecurity(unittest.TestCase):
             text = "SECRET_UPSTREAM_DETAILS"
 
             def json(self):
-                return {}
+                return {
+                    "error": {
+                        "type": "auth_error",
+                        "code": "invalid_api_key",
+                        "message": "SECRET_UPSTREAM_DETAILS",
+                    }
+                }
 
         class BadClient:
             async def post(self, *args, **kwargs):
@@ -180,24 +187,34 @@ class TestNexusBrainSecurity(unittest.TestCase):
         env = {"NEXUS_API_KEY": "k1", "AI_API_KEY": "ai-k1"}
         req_body = nexus_main.ChatRequest(player="Alex", message="hey")
         with mock.patch.dict(os.environ, env, clear=True):
-            r1 = asyncio.run(
-                nexus_main.nexus_reply(
-                    req_body,
-                    FakeRequest(headers={"X-Nexus-Key": "k1"}, client_host="1.1.1.1", http_client=BadClient()),
+            with self.assertLogs("nexus-brain", level="ERROR") as log_ctx:
+                r1 = asyncio.run(
+                    nexus_main.nexus_reply(
+                        req_body,
+                        FakeRequest(headers={"X-Nexus-Key": "k1"}, client_host="1.1.1.1", http_client=BadClient()),
+                    )
                 )
-            )
+            r1_body = r1.body.decode("utf-8")
             self.assertEqual(r1.status_code, 502)
-            self.assertNotIn("SECRET_UPSTREAM_DETAILS", r1.content)
+            self.assertEqual(r1_body, "Upstream AI error")
+            self.assertNotIn("SECRET_UPSTREAM_DETAILS", r1_body)
+            joined_logs = "\n".join(log_ctx.output)
+            self.assertIn("status=401", joined_logs)
+            self.assertIn("auth_error", joined_logs)
+            self.assertIn("invalid_api_key", joined_logs)
+            self.assertNotIn("SECRET_UPSTREAM_DETAILS", joined_logs)
 
-            r2 = asyncio.run(
-                nexus_main.nexus_reply(
-                    req_body,
-                    FakeRequest(headers={"X-Nexus-Key": "k1"}, client_host="2.2.2.2", http_client=CrashClient()),
+            with self.assertLogs("nexus-brain", level="ERROR"):
+                r2 = asyncio.run(
+                    nexus_main.nexus_reply(
+                        req_body,
+                        FakeRequest(headers={"X-Nexus-Key": "k1"}, client_host="2.2.2.2", http_client=CrashClient()),
+                    )
                 )
-            )
+            r2_body = r2.body.decode("utf-8")
             self.assertEqual(r2.status_code, 500)
-            self.assertNotIn("INTERNAL_SECRET_TRACE", r2.content)
-            self.assertNotIn("RuntimeError", r2.content)
+            self.assertNotIn("INTERNAL_SECRET_TRACE", r2_body)
+            self.assertNotIn("RuntimeError", r2_body)
 
 
 if __name__ == "__main__":
